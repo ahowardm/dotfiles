@@ -2,7 +2,7 @@
   "position": "top",
   "modules-left": ["ext/workspaces"],
   "modules-center": ["clock"],
-  "modules-right": ["custom/hdmi", "network", "pulseaudio", "battery"],
+  "modules-right": ["custom/rec", "custom/hdmi", "network", "pulseaudio", "battery"],
   // hyprland/workspaces manda "dispatch workspace N" (sintaxis vieja) por IPC, que
   // Hyprland rechaza con config Lua: la evalua como "return hl.dispatch(workspace N)".
   // ext/workspaces usa el protocolo ext_workspace_manager_v1 y no pasa por hyprctl.
@@ -16,6 +16,17 @@
     "sort-by-id": false,
     "sort-by-name": true,
     "on-click": "activate"
+  },
+  // Grabadora de reuniones: clic graba/detiene, clic derecho abre el menu.
+  // interval 1 para el cronometro; signal 9 lo refresca al iniciar/detener.
+  "custom/rec": {
+    "exec": "~/.config/waybar/scripts/rec.sh status",
+    "return-type": "json",
+    "interval": 1,
+    "signal": 9,
+    "on-click": "~/.config/waybar/scripts/rec.sh toggle",
+    "on-click-right": "~/.config/waybar/scripts/rec.sh menu",
+    "tooltip": true
   },
   "custom/hdmi": {
     "exec": "~/.config/waybar/scripts/hdmi-res.sh",
