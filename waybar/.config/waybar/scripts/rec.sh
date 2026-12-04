@@ -5,7 +5,8 @@
 #
 # Uso:
 #   rec.sh toggle          -> graba (preguntando fuentes) o detiene (on-click)
-#   rec.sh start [modo]    -> modo: ambos | sistema | elegir (sin modo pregunta)
+#   rec.sh start [modo]    -> ambos | sistema (automatico) | elegir (default:
+#                             lista parlantes y micros con medidor de actividad)
 #   rec.sh stop            -> detiene y lanza la subida
 #   rec.sh menu            -> menu de walker con todas las acciones (on-click-right)
 #   rec.sh status          -> JSON para waybar (return-type: json)
@@ -148,19 +149,22 @@ pick_device() {
         mute=""
         awk -v d="$db" 'BEGIN { exit !(d <= -90) }' && mute="   (sin señal)"
         labels+=("$(meter "$db")  $desc${apps:+   ▶ $apps}${def:+   (predeterminado)}$mute")
+    # Orden: primero lo que usa alguna app (ej. Meet), luego por nivel (en
+    # tramos de la barra, para que el ruido no desordene) y luego el
+    # predeterminado. Asi el primero (preseleccionado en walker) es casi
+    # siempre el correcto.
     done < <(paste <(cut -f1 <<<"$levels") <(cat <<<"$list") |
-        awk -F'\t' 'BEGIN{OFS="\t"} {if ($1 == "") $1 = -100; print}' |
-        sort -t$'\t' -k1,1gr | tr '\t' '\037')
+        awk -F'\t' 'BEGIN{OFS="\t"} {
+            if ($1 == "") $1 = -100
+            b = int(($1 + 60) / 12 + 0.5); if (b < 0) b = 0
+            print ($4 != "" ? 1 : 0), b, ($5 != "" ? 1 : 0), $0 }' |
+        sort -t$'\t' -k1,1nr -k2,2nr -k3,3nr -s | cut -f4- | tr '\t' '\037')
 
+    # La opcion extra va al final para que Enter elija el dispositivo activo.
     local i
-    if [ -n "$extra" ]; then
-        i=$(pick "$title" "$extra" "${labels[@]}")
-        [ -n "$i" ] || return 0
-        if [ "$i" -eq 0 ]; then echo "-"; else echo "${names[$((i - 1))]}"; fi
-    else
-        i=$(pick "$title" "${labels[@]}")
-        [ -n "$i" ] && echo "${names[$i]}"
-    fi
+    i=$(pick "$title" "${labels[@]}" ${extra:+"$extra"})
+    [ -n "$i" ] || return 0
+    if [ "$i" -ge "${#names[@]}" ]; then echo "-"; else echo "${names[$i]}"; fi
 }
 
 # Deja en SYS y MIC los nombres de las fuentes a grabar (MIC puede quedar vacio).
@@ -174,10 +178,10 @@ choose_sources() {
         sistema) MIC="" ;;
         elegir)
             notify -t 1500 -i audio-card "Midiendo actividad de audio..." || true
-            d=$(pick_device "Parlantes / audifonos: que grabar" sinks)
+            d=$(pick_device "󰓃 Parlantes / audifonos a grabar (▶ = app usandolo)" sinks)
             [ -n "$d" ] || return 1
             SYS="$d.monitor"
-            d=$(pick_device "Microfono" mics "Sin microfono")
+            d=$(pick_device "󰍬 Microfono a grabar (▶ = app usandolo)" mics "Sin microfono")
             [ -n "$d" ] || return 1
             if [ "$d" = "-" ]; then MIC=""; else MIC="$d"; fi
             ;;
@@ -194,24 +198,8 @@ start() {
     fi
     clear_state
 
-    local mode="${1:-}"
-    if [ -z "$mode" ]; then
-        local i sys_d mic_d
-        auto_sources
-        sys_d=$(short_desc "$AUTO_SYS")
-        mic_d=$(short_desc "$AUTO_MIC")
-        i=$(pick "Que grabar" \
-            "Automatico:  󰓃 $sys_d  +  󰍬 $mic_d" \
-            "Solo sistema:  󰓃 $sys_d" \
-            "Elegir parlantes y microfono (con nivel de actividad)...")
-        case "$i" in
-            0) mode=ambos ;;
-            1) mode=sistema ;;
-            2) mode=elegir ;;
-            *) return 0 ;; # cancelado
-        esac
-    fi
-    choose_sources "$mode" || return 0
+    # Sin modo (clic en waybar): siempre se elige viendo la actividad.
+    choose_sources "${1:-elegir}" || return 0
 
     # pipewire-pulse no falla con una fuente inexistente: graba la default sin
     # avisar. Por eso se valida antes de lanzar ffmpeg.
