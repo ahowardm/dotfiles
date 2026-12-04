@@ -1,32 +1,43 @@
 #!/usr/bin/env bash
-# Grabadora de reuniones para waybar (modulo custom/rec).
-# Graba el audio del sistema (monitor de una salida) y opcionalmente un
-# microfono con ffmpeg via pipewire-pulse. Al detener, llama a plaud-upload.sh.
+# Grabadora de reuniones para waybar (modulos custom/rec, custom/rec-out y
+# custom/rec-mic). Graba el audio del sistema (monitor de una salida) y
+# opcionalmente un microfono con ffmpeg via pipewire-pulse. Al detener, llama a
+# plaud-upload.sh.
+#
+# Flujo:
+#   clic en 󰍬        -> modo elegir: rec-out y rec-mic muestran una barra EN VIVO
+#                       por cada parlante/microfono; scroll o clic cambia el
+#                       elegido (subrayado, con su nombre al lado)
+#   clic en ● Grabar -> graba con lo elegido (clic derecho: cancelar)
+#   clic en ● 12:34  -> detiene y lanza la subida
 #
 # Uso:
-#   rec.sh toggle          -> graba (preguntando fuentes) o detiene (on-click)
-#   rec.sh start [modo]    -> ambos | sistema (automatico) | elegir (default:
-#                             lista parlantes y micros con medidor de actividad)
-#   rec.sh stop            -> detiene y lanza la subida
-#   rec.sh menu            -> menu de walker con todas las acciones (on-click-right)
-#   rec.sh status          -> JSON para waybar (return-type: json)
+#   rec.sh toggle               -> elegir / grabar / detener segun el estado (on-click)
+#   rec.sh menu                 -> menu de walker (on-click-right; cancela si se esta eligiendo)
+#   rec.sh start [ambos|sistema]-> graba sin elegir: salida y mic en uso por alguna app
+#   rec.sh select | cancel      -> entra / sale del modo elegir
+#   rec.sh sel out|mic +1|-1    -> cambia el dispositivo elegido (scroll)
+#   rec.sh stop                 -> detiene y lanza la subida
+#   rec.sh watch main|out|mic   -> salida continua JSON para waybar (exec sin interval)
 #
-# Solo controla el ffmpeg que lanzo el mismo (PID guardado en $STATE). Nunca
+# Solo controla los ffmpeg que lanzo el mismo (PID guardado y verificado). Nunca
 # mata otros ffmpeg.
 
 set -euo pipefail
 
 STATE="${XDG_RUNTIME_DIR:-/tmp}/rec"
+METER="$STATE/m"   # modo elegir: listas, seleccion y niveles de cada dispositivo
 REC_DIR="$HOME/Grabaciones"
 SCRIPTS="$HOME/.config/waybar/scripts"
-SIGNAL=9   # signal del modulo custom/rec en waybar
+SELECT_TIMEOUT=180 # el modo elegir se cierra solo (libera los dispositivos)
 
 mkdir -p "$STATE" "$REC_DIR"
 
-refresh_waybar() { pkill -RTMIN+"$SIGNAL" waybar 2>/dev/null || true; }
 notify() { notify-send -a "Grabadora" "$@" || true; }
 
-# PID del ffmpeg propio si sigue vivo; vacio si no hay grabacion activa.
+# ---------------------------------------------------------------- estado
+
+# PID del ffmpeg de grabacion si sigue vivo; vacio si no hay grabacion activa.
 # Verifica /proc/PID/cmdline para no confundirse si el PID fue reutilizado.
 rec_pid() {
     [ -f "$STATE/pid" ] && [ -f "$STATE/file" ] || return 0
@@ -40,57 +51,19 @@ rec_pid() {
     fi
 }
 
+# Version barata (solo builtins) para los loops de waybar.
+is_recording() {
+    local p
+    [ -f "$STATE/pid" ] && read -r p <"$STATE/pid" 2>/dev/null && [ -d "/proc/$p" ]
+}
+is_selecting() { [ -f "$METER/active" ]; }
+
 clear_state() { rm -f "$STATE/pid" "$STATE/file" "$STATE/start" "$STATE/sources" "$STATE"/lvl*; }
 
-# Menu dmenu con walker. Imprime el indice elegido (vacio si se cancela).
-pick() {
-    local prompt="$1"
-    shift
-    printf '%s\n' "$@" | walker --dmenu --index -p "$prompt" 2>/dev/null || true
-}
-
-desc_of() { # descripcion legible de una fuente pulse
-    pactl -f json list sources | jq -r --arg n "$1" '.[] | select(.name==$n) | .description' | head -1
-}
-
-# Barra de nivel a partir de dB (pico): -60 dB o menos = vacia, 0 dB = llena.
-meter() {
-    awk -v d="${1:--100}" -v w="${2:-5}" 'BEGIN {
-        if (d !~ /^-?[0-9.]+$/) d = -100
-        n = int((d + 60) / 60 * w + 0.5); if (n < 0) n = 0; if (n > w) n = w
-        s = ""; for (i = 0; i < w; i++) s = s (i < n ? "█" : "░"); print s }'
-}
-
-# Barra de un caracter para waybar.
-meter1() {
-    awk -v d="${1:--100}" 'BEGIN {
-        split("▁ ▂ ▃ ▄ ▅ ▆ ▇ █", c, " ")
-        if (d !~ /^-?[0-9.]+$/) d = -100
-        n = int((d + 60) / 60 * 8 + 0.5); if (n < 1) n = 1; if (n > 8) n = 8
-        print c[n] }'
-}
-
-# Mide el pico (dB) de cada fuente durante 1 s, todas en paralelo.
-# Entrada: nombres de fuentes por stdin. Salida: "dB<TAB>nombre" por linea.
-measure() {
-    local dir="$STATE/measure" n i=0
-    rm -rf "$dir"; mkdir -p "$dir"
-    local -a names=()
-    while IFS= read -r n; do
-        names+=("$n")
-        ffmpeg -nostdin -hide_banner -f pulse -i "$n" -t 1 -af volumedetect -f null - 2>&1 9>&- |
-            sed -n 's/.*max_volume: \(-\{0,1\}[0-9.]*\) dB.*/\1/p' >"$dir/$i" &
-        i=$((i + 1))
-    done
-    wait
-    for i in "${!names[@]}"; do
-        printf '%s\t%s\n' "$(cat "$dir/$i" 2>/dev/null || true)" "${names[$i]}"
-    done
-}
+# ---------------------------------------------------------------- dispositivos
 
 # Apps que usan cada dispositivo, sin contar los ffmpeg propios (Lavf...).
 # $1: sink-inputs | source-outputs ; $2: campo .sink | .source
-# Salida JSON: {"<indice>": "Brave, Spotify", ...}
 apps_by_device() {
     pactl -f json list "$1" | jq -c --arg f "$2" '
         [.[] | {d: (.[$f] | tostring), a: (.properties."application.name" // "?")}
@@ -116,8 +89,20 @@ list_mics() {
          | [.name, .description, ($a[.index | tostring] // ""), (if .name == $def then "1" else "" end)] | @tsv'
 }
 
-# Fuentes automaticas: la salida/mic que esta usando alguna app (ej. Meet en
-# Brave); si ninguna, la predeterminada. Deja AUTO_SYS (monitor) y AUTO_MIC.
+# Nombre corto para la barra.
+short_name() {
+    sed -E 's/^Monitor of //; s/ \(3rd Gen\.\)//; s/Wireless VoIP Headset-Receiver/Headset/;
+            s/High Definition Audio Controller/HD/; s/ Audio Controller//;
+            s/ (Analog Stereo|Mono|Output \(Stereo\)|Headphones \/ Line 1-2)$//;
+            s/^(.{30}).+/\1…/'
+}
+
+desc_of() {
+    pactl -f json list sources | jq -r --arg n "$1" '.[] | select(.name==$n) | .description' | head -1
+}
+
+# Fuentes automaticas: la salida/mic que usa alguna app (ej. Meet en Brave); si
+# ninguna, la predeterminada. Deja AUTO_SYS (monitor) y AUTO_MIC.
 auto_sources() {
     local s m
     s=$(list_sinks | awk -F'\t' '$3 != "" {print $1; exit}')
@@ -126,80 +111,92 @@ auto_sources() {
     AUTO_MIC="${m:-$(pactl get-default-source)}"
 }
 
-# Menu con medidor de actividad. $1: titulo, $2: sinks|mics, $3: opcion extra
-# al inicio (opcional). Imprime el nombre del dispositivo elegido, "-" si se
-# eligio la opcion extra, o nada si se cancelo.
-pick_device() {
-    local title="$1" kind="$2" extra="${3:-}" list
-    if [ "$kind" = sinks ]; then list=$(list_sinks); else list=$(list_mics); fi
-    [ -n "$list" ] || return 0
+# ---------------------------------------------------------------- modo elegir
 
-    # Se mide el monitor de cada salida (lo que suena) o el microfono mismo.
-    local levels
-    levels=$(cut -f1 <<<"$list" |
-        if [ "$kind" = sinks ]; then sed 's/$/.monitor/'; else cat; fi | measure)
-
-    # Une nivel + datos y ordena: lo que tiene sonido primero. Se pasa a \x1f
-    # como separador porque read colapsa tabs vacios consecutivos.
-    local -a names labels
-    local db name desc apps def mute
-    while IFS=$'\x1f' read -r db name desc apps def; do
-        names+=("$name")
-        # -91 dB es cero digital: muteado por hardware, apagado o desconectado.
-        mute=""
-        awk -v d="$db" 'BEGIN { exit !(d <= -90) }' && mute="   (sin señal)"
-        labels+=("$(meter "$db")  $desc${apps:+   ▶ $apps}${def:+   (predeterminado)}$mute")
-    # Orden: primero lo que usa alguna app (ej. Meet), luego por nivel (en
-    # tramos de la barra, para que el ruido no desordene) y luego el
-    # predeterminado. Asi el primero (preseleccionado en walker) es casi
-    # siempre el correcto.
-    done < <(paste <(cut -f1 <<<"$levels") <(cat <<<"$list") |
-        awk -F'\t' 'BEGIN{OFS="\t"} {
-            if ($1 == "") $1 = -100
-            b = int(($1 + 60) / 12 + 0.5); if (b < 0) b = 0
-            print ($4 != "" ? 1 : 0), b, ($5 != "" ? 1 : 0), $0 }' |
-        sort -t$'\t' -k1,1nr -k2,2nr -k3,3nr -s | cut -f4- | tr '\t' '\037')
-
-    # La opcion extra va al final para que Enter elija el dispositivo activo.
-    local i
-    i=$(pick "$title" "${labels[@]}" ${extra:+"$extra"})
-    [ -n "$i" ] || return 0
-    if [ "$i" -ge "${#names[@]}" ]; then echo "-"; else echo "${names[$i]}"; fi
+# Filtro que escribe el pico de una entrada en un archivo cada $2 muestras
+# (a 48 kHz). ffmpeg lo lee rec.sh watch.
+level_filter() { # $1: archivo, $2: muestras por medicion
+    echo "asetnsamples=n=$2:p=0,astats=metadata=1:reset=1:measure_perchannel=none,ametadata=mode=print:key=lavfi.astats.Overall.Peak_level:direct=1:file=$1"
 }
 
-# Deja en SYS y MIC los nombres de las fuentes a grabar (MIC puede quedar vacio).
-choose_sources() {
-    local mode="$1" d
-    auto_sources
-    SYS="$AUTO_SYS"
-    MIC="$AUTO_MIC"
-    case "$mode" in
-        ambos) ;;
-        sistema) MIC="" ;;
-        elegir)
-            notify -t 1500 -i audio-card "Midiendo actividad de audio..." || true
-            d=$(pick_device "󰓃 Parlantes / audifonos a grabar (▶ = app usandolo)" sinks)
-            [ -n "$d" ] || return 1
-            SYS="$d.monitor"
-            d=$(pick_device "󰍬 Microfono a grabar (▶ = app usandolo)" mics "Sin microfono")
-            [ -n "$d" ] || return 1
-            if [ "$d" = "-" ]; then MIC=""; else MIC="$d"; fi
-            ;;
-        *) return 1 ;;
-    esac
-}
-
-short_desc() { desc_of "$1" | sed 's/^Monitor of //'; }
-
-start() {
-    if [ -n "$(rec_pid)" ]; then
-        notify -i dialog-information "Ya hay una grabacion en curso"
-        return 0
+meter_stop() {
+    local pid
+    if [ -f "$METER/pid" ]; then
+        pid=$(<"$METER/pid")
+        if [ -r "/proc/$pid/cmdline" ] && tr '\0' '\n' <"/proc/$pid/cmdline" | grep -q "^-filter_complex$"; then
+            tr '\0' '\n' <"/proc/$pid/cmdline" | grep -qF "$METER/" && kill -TERM "$pid" 2>/dev/null || true
+        fi
     fi
-    clear_state
+    rm -rf "$METER"
+}
 
-    # Sin modo (clic en waybar): siempre se elige viendo la actividad.
-    choose_sources "${1:-elegir}" || return 0
+# Abre un unico ffmpeg que mide en vivo todos los parlantes (sus monitores) y
+# microfonos, y preselecciona los que usa alguna app o los predeterminados.
+select_start() {
+    meter_stop
+    mkdir -p "$METER"
+    list_sinks >"$METER/out.tsv"
+    list_mics >"$METER/mic.tsv"
+
+    auto_sources
+    awk -F'\t' -v n="${AUTO_SYS%.monitor}" '$1 == n {print NR - 1; exit}' "$METER/out.tsv" >"$METER/sel_out"
+    awk -F'\t' -v n="$AUTO_MIC" '$1 == n {print NR - 1; exit}' "$METER/mic.tsv" >"$METER/sel_mic"
+    [ -s "$METER/sel_out" ] || echo 0 >"$METER/sel_out"
+    [ -s "$METER/sel_mic" ] || echo 0 >"$METER/sel_mic"
+
+    local -a args=()
+    local graph="" k=0 i name kind
+    for kind in out mic; do
+        i=0
+        while IFS=$'\t' read -r name _; do
+            [ "$kind" = out ] && name="$name.monitor"
+            args+=(-f pulse -i "$name")
+            # 9600 muestras = 0.2 s. La entrada 0 va a la salida (ffmpeg
+            # necesita una); el resto termina en anullsink.
+            graph+="[$k:a]$(level_filter "$(printf '%s/%s_%02d' "$METER" "$kind" "$i")" 9600)"
+            if [ "$k" -eq 0 ]; then graph+="[o];"; else graph+=",anullsink;"; fi
+            i=$((i + 1)); k=$((k + 1))
+        done <"$METER/$kind.tsv"
+    done
+    graph="${graph%;}"
+
+    setsid ffmpeg -nostdin -hide_banner -loglevel error "${args[@]}" \
+        -filter_complex "$graph" -map "[o]" -f null - \
+        </dev/null >"$METER/ffmpeg.log" 2>&1 9>&- &
+    echo $! >"$METER/pid"
+    date +%s >"$METER/active"
+}
+
+select_cancel() { meter_stop; }
+
+# Cambia el elegido. La lista de microfonos tiene una opcion extra al final:
+# "Sin microfono".
+sel() {
+    local kind="$1" delta="${2:-1}" n i
+    is_selecting || return 0
+    n=$(wc -l <"$METER/$kind.tsv")
+    [ "$kind" = mic ] && n=$((n + 1))
+    [ "$n" -gt 0 ] || return 0
+    i=$(<"$METER/sel_$kind")
+    i=$(( ((i + delta) % n + n) % n ))
+    echo "$i" >"$METER/sel_$kind.tmp" && mv "$METER/sel_$kind.tmp" "$METER/sel_$kind"
+}
+
+record_selected() {
+    local i sys mic
+    i=$(<"$METER/sel_out")
+    sys=$(awk -F'\t' -v i="$((i + 1))" 'NR == i {print $1}' "$METER/out.tsv")
+    i=$(<"$METER/sel_mic")
+    mic=$(awk -F'\t' -v i="$((i + 1))" 'NR == i {print $1}' "$METER/mic.tsv") # vacio = sin mic
+    meter_stop
+    [ -n "$sys" ] || { notify -u critical "No se pudo grabar" "No hay salida elegida"; return 1; }
+    record "$sys.monitor" "$mic"
+}
+
+# ---------------------------------------------------------------- grabacion
+
+record() { # $1: fuente del sistema (monitor), $2: microfono (vacio = sin mic)
+    local SYS="$1" MIC="$2"
 
     # pipewire-pulse no falla con una fuente inexistente: graba la default sin
     # avisar. Por eso se valida antes de lanzar ffmpeg.
@@ -214,32 +211,25 @@ start() {
     local file
     file="$REC_DIR/reunion_$(date +%Y-%m-%d_%H%M%S).mp3"
 
-    # Cada entrada se divide (asplit): una rama va a la grabacion sin tocar y la
-    # otra a un medidor que escribe el pico cada 0.5 s en $STATE/lvlN, que
-    # rec.sh status muestra en waybar (~1 MB/hora en tmpfs).
-    lvl() {
-        echo "[$1:a]asplit[a$1][m$1];[m$1]asetnsamples=n=24000:p=0,astats=metadata=1:reset=1:measure_perchannel=none,ametadata=mode=print:key=lavfi.astats.Overall.Peak_level:direct=1:file=$STATE/lvl$1,anullsink"
-    }
+    # Cada entrada se divide (asplit): una rama va a la grabacion sin tocar y
+    # la otra a un medidor que escribe el pico cada 0.25 s en $STATE/lvlN.
+    lvl() { echo "[$1:a]asplit[a$1][m$1];[m$1]$(level_filter "$STATE/lvl$1" 12000),anullsink"; }
     local -a cmd=(ffmpeg -nostdin -hide_banner -loglevel warning -f pulse -i "$SYS")
     local sources graph
-    sources="󰓃 Sistema: $(short_desc "$SYS")"
+    sources="󰓃 Sistema: $(desc_of "$SYS" | short_name)"
     if [ -n "$MIC" ]; then
         cmd+=(-f pulse -i "$MIC")
         graph="$(lvl 0);$(lvl 1);[a0][a1]amix=inputs=2:duration=longest:normalize=0[out]"
-        sources+=$'\n'"󰍬 Microfono: $(short_desc "$MIC")"
+        sources+=$'\n'"󰍬 Microfono: $(desc_of "$MIC" | short_name)"
     else
         graph="$(lvl 0);[a0]anull[out]"
     fi
-    cmd+=(-map "[out]")
-    cmd+=(-filter_complex "$graph" -ac 1 -ar 16000 -b:a 64k "$file")
+    cmd+=(-filter_complex "$graph" -map "[out]" -ac 1 -ar 16000 -b:a 64k "$file")
 
     # setsid: ffmpeg queda en su propia sesion y sobrevive a reinicios de waybar.
-    # En un script no interactivo el hijo no es lider de grupo, asi que setsid
-    # hace exec y $! es el PID real de ffmpeg.
     # 9>&- : el hijo no debe heredar el lock, o lo retendria mientras graba.
     setsid "${cmd[@]}" </dev/null >"$STATE/ffmpeg.log" 2>&1 9>&- &
-    local pid=$!
-    echo "$pid" >"$STATE/pid"
+    echo $! >"$STATE/pid"
     echo "$file" >"$STATE/file"
     date +%s >"$STATE/start"
     echo "$sources" >"$STATE/sources"
@@ -250,11 +240,23 @@ start() {
         notify -u critical -i dialog-error "No se pudo grabar" "$(tail -n 3 "$STATE/ffmpeg.log")"
         clear_state
         rm -f "$file"
-        refresh_waybar
         return 1
     fi
     notify -i media-record "Grabando" "$sources"
-    refresh_waybar
+}
+
+start() { # graba sin elegir: ambos (default) | sistema
+    if [ -n "$(rec_pid)" ]; then
+        notify -i dialog-information "Ya hay una grabacion en curso"
+        return 0
+    fi
+    select_cancel
+    clear_state
+    auto_sources
+    case "${1:-ambos}" in
+        sistema) record "$AUTO_SYS" "" ;;
+        *) record "$AUTO_SYS" "$AUTO_MIC" ;;
+    esac
 }
 
 stop() {
@@ -262,7 +264,6 @@ stop() {
     pid=$(rec_pid)
     if [ -z "$pid" ]; then
         clear_state
-        refresh_waybar
         return 0
     fi
     file=$(<"$STATE/file")
@@ -275,7 +276,6 @@ stop() {
     done
     [ -d "/proc/$pid" ] && kill -KILL "$pid" 2>/dev/null || true
     clear_state
-    refresh_waybar
 
     local dur
     dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$file" 2>/dev/null || true)
@@ -288,18 +288,39 @@ stop() {
 }
 
 toggle() {
-    if [ -n "$(rec_pid)" ]; then stop; else start "$@"; fi
+    if [ -n "$(rec_pid)" ]; then
+        stop
+    elif is_selecting; then
+        clear_state
+        record_selected
+    else
+        select_start
+    fi
+}
+
+# ---------------------------------------------------------------- menu
+
+pick() { # menu dmenu con walker; imprime el indice elegido (vacio si se cancela)
+    local prompt="$1"
+    shift
+    printf '%s\n' "$@" | walker --dmenu --index -p "$prompt" 2>/dev/null || true
 }
 
 last_file() { ls -t "$REC_DIR"/*.mp3 2>/dev/null | head -1 || true; }
 
 menu() {
+    if is_selecting; then
+        select_cancel
+        return 0
+    fi
     local -a opts acts
     if [ -n "$(rec_pid)" ]; then
         opts+=("Detener grabacion"); acts+=(stop)
     else
-        opts+=("Grabar: sistema + microfono" "Grabar: solo sistema" "Grabar: elegir dispositivos...")
-        acts+=("start ambos" "start sistema" "start elegir")
+        opts+=("Grabar: elegir parlantes y microfono (medidores en vivo)"
+            "Grabar ya: lo que usa la reunion (sistema + microfono)"
+            "Grabar ya: solo sistema")
+        acts+=(select_start "start ambos" "start sistema")
     fi
     if [ -n "$(last_file)" ]; then
         opts+=("Subir ultima grabacion"); acts+=(upload_last)
@@ -318,61 +339,196 @@ menu() {
     esac
 }
 
-status() {
-    local pid
-    pid=$(rec_pid)
-    if [ -z "$pid" ]; then
-        jq -nc '{text: "󰍬", class: "idle",
-                 tooltip: "Grabadora\nClic: grabar\nClic derecho: menu"}'
-        return 0
-    fi
-    local start file elapsed size
-    start=$(<"$STATE/start")
-    file=$(<"$STATE/file")
-    elapsed=$(($(date +%s) - start))
-    if [ "$elapsed" -ge 3600 ]; then
-        elapsed=$(printf '%d:%02d:%02d' $((elapsed / 3600)) $((elapsed % 3600 / 60)) $((elapsed % 60)))
-    else
-        elapsed=$(printf '%02d:%02d' $((elapsed / 60)) $((elapsed % 60)))
-    fi
-    # ffmpeg escribe en bloques de 256 KB: los primeros ~30 s el archivo pesa 0.
-    size=$(du -h "$file" 2>/dev/null | cut -f1 || true)
-    [ "$size" = 0 ] && size=""
+# ---------------------------------------------------------------- waybar
 
-    # Nivel en vivo de cada entrada (ultimo pico escrito por ffmpeg).
-    local meters="" levels="" n db icon name
-    for n in 0 1; do
-        [ -f "$STATE/lvl$n" ] || continue
-        db=$(tail -n 1 "$STATE/lvl$n" 2>/dev/null | sed -n 's/.*Peak_level=//p')
-        if [ "$n" = 0 ]; then icon="󰓃"; name="Sistema"; else icon="󰍬"; name="Microfono"; fi
-        meters+=" $icon$(meter1 "$db")"
-        [[ "$db" =~ ^-?[0-9] ]] && db=$(awk -v d="$db" 'BEGIN { printf "%d dB", d }') || db="silencio"
-        levels+="$name: $(meter "${db% dB}" 10) $db"$'\n'
+BARS=(▁ ▂ ▃ ▄ ▅ ▆ ▇ █)
+# Deja en BAR una barra de 1 caracter para un pico en dB (-60 dB a 0 dB).
+bar1() {
+    local d="${1%%.*}"
+    [[ "$d" =~ ^-?[0-9]+$ ]] || d=-100
+    local n=$(((d + 60) * 8 / 60))
+    if [ "$n" -lt 1 ]; then n=1; elif [ "$n" -gt 8 ]; then n=8; fi
+    BAR="${BARS[n - 1]}"
+}
+# Deja en BARW una barra de $2 caracteres.
+barw() {
+    local d="${1%%.*}" w="$2" s="" j
+    [[ "$d" =~ ^-?[0-9]+$ ]] || d=-100
+    local n=$(((d + 60) * w / 60))
+    for ((j = 0; j < w; j++)); do
+        if [ "$j" -lt "$n" ]; then s+="█"; else s+="░"; fi
     done
-
-    jq -nc --arg t "$elapsed" --arg f "$(basename "$file")" --arg s "$size" \
-        --arg src "$(<"$STATE/sources")" --arg m "$meters" --arg l "$levels" \
-        '{text: "● \($t)\($m)", class: "recording",
-          tooltip: "\($src)\n\n\($l)\n\($f)\(if $s == "" then "" else " (\($s))" end)\nClic: detener"}'
+    BARW="$s"
 }
 
-cmd="${1:-status}"
+# Deja en LV[i] el ultimo pico de cada archivo "<prefijo>NN" (una sola llamada).
+read_levels() { # $@: archivos
+    LV=()
+    local line idx=0
+    while IFS= read -r line; do
+        case "$line" in
+            "==> "*)
+                idx="${line% <==}"
+                idx="${idx##*[!0-9]}"
+                idx=$((10#$idx))
+                ;;
+            *Peak_level=*) LV[idx]="${line#*=}" ;;
+        esac
+    done < <(tail -n 1 -v "$@" 2>/dev/null)
+}
+
+# Deja en ESC el texto escapado para pango dentro de un string JSON (sin
+# subshell: los loops corren varias veces por segundo).
+esc() {
+    local s="$1"
+    s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;}"
+    s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"
+    ESC="$s"
+}
+
+LAST=""
+emit() { # $1 text (ya escapado), $2 tooltip (ya escapado), $3 class
+    local out
+    printf -v out '{"text":"%s","tooltip":"%s","class":"%s"}' "$1" "$2" "$3"
+    if [ "$out" != "$LAST" ]; then
+        printf '%s\n' "$out"
+        LAST="$out"
+    fi
+}
+
+watch_main() {
+    local now start el src tip t
+    while :; do
+        if is_recording; then
+            printf -v now '%(%s)T' -1
+            read -r start <"$STATE/start" 2>/dev/null || start=$now
+            el=$((now - start))
+            if [ "$el" -ge 3600 ]; then
+                printf -v el '%d:%02d:%02d' $((el / 3600)) $((el % 3600 / 60)) $((el % 60))
+            else
+                printf -v el '%02d:%02d' $((el / 60)) $((el % 60))
+            fi
+            read_levels "$STATE"/lvl[01]
+            t="● $el"
+            tip="$(<"$STATE/sources")"$'\n'
+            bar1 "${LV[0]:-}"; t+=" 󰓃$BAR"
+            barw "${LV[0]:-}" 10; tip+=$'\n'"Sistema    $BARW"
+            if [ -f "$STATE/lvl1" ]; then
+                bar1 "${LV[1]:-}"; t+=" 󰍬$BAR"
+                barw "${LV[1]:-}" 10; tip+=$'\n'"Microfono  $BARW"
+            fi
+            tip+=$'\n\n'"Clic: detener"
+            esc "$t"; t="$ESC"
+            esc "$tip"
+            emit "$t" "$ESC" recording
+            sleep 0.25
+        elif is_selecting; then
+            esc $'Clic: grabar con lo elegido\nClic derecho: cancelar\n\nScroll o clic sobre 󰓃 / 󰍬 para cambiar'
+            emit "● Grabar" "$ESC" select
+            printf -v now '%(%s)T' -1
+            read -r start <"$METER/active" 2>/dev/null || start=$now
+            if [ $((now - start)) -gt "$SELECT_TIMEOUT" ]; then
+                setsid "$0" cancel </dev/null >/dev/null 2>&1 &
+                sleep 1
+            fi
+            sleep 0.3
+        else
+            esc $'Grabadora\nClic: elegir parlantes y microfono\nClic derecho: menu'
+            emit "󰍬" "$ESC" idle
+            sleep 0.3
+        fi
+    done
+}
+
+watch_dev() { # $1: out | mic
+    local kind="$1" icon session="" cur i n sel strip tip name apps def
+    local -a names descs appss
+    [ "$kind" = out ] && icon="󰓃" || icon="󰍬"
+    while :; do
+        if ! is_selecting || [ ! -f "$METER/$kind.tsv" ]; then
+            emit "" "" ""
+            session=""
+            sleep 0.3
+            continue
+        fi
+        # Lista de dispositivos: se carga al entrar al modo elegir.
+        read -r cur <"$METER/active" 2>/dev/null || cur=""
+        if [ "$cur" != "$session" ]; then
+            session="$cur"
+            names=(); descs=(); appss=()
+            # \x1f como separador: read colapsa tabs vacios consecutivos.
+            while IFS=$'\x1f' read -r name desc apps def; do
+                names+=("$name")
+                descs+=("$(short_name <<<"$desc")")
+                appss+=("$apps")
+            done < <(tr '\t' '\037' <"$METER/$kind.tsv")
+        fi
+        n=${#names[@]}
+        read -r sel <"$METER/sel_$kind" 2>/dev/null || sel=0
+        read_levels "$METER/${kind}"_[0-9][0-9]
+
+        strip=""
+        tip=""
+        for ((i = 0; i < n; i++)); do
+            bar1 "${LV[i]:-}"
+            barw "${LV[i]:-}" 6
+            if [ "$i" -eq "$sel" ]; then
+                strip+="<span underline='double' color='#f38ba8'>$BAR</span>"
+                tip+="▶ "
+            else
+                strip+="$BAR"
+                tip+="   "
+            fi
+            tip+="$BARW  ${descs[i]}${appss[i]:+  [${appss[i]}]}"$'\n'
+        done
+        if [ "$kind" = mic ]; then
+            [ "$sel" -eq "$n" ] && tip+="▶ " || tip+="   "
+            tip+="Sin microfono"$'\n'
+        fi
+        tip+=$'\n'"Scroll / clic: cambiar"
+
+        if [ "$sel" -ge "$n" ]; then
+            name="Sin microfono"
+        else
+            name="${descs[sel]}${appss[sel]:+ ▶ ${appss[sel]}}"
+        fi
+        esc "$name"; name="$ESC"
+        esc "$tip"
+        emit "$icon $strip  $name" "$ESC" "$kind"
+        sleep 0.2
+    done
+}
+
+# ---------------------------------------------------------------- main
+
+cmd="${1:-}"
 shift || true
 
-# status no toma el lock: waybar lo llama cada segundo y solo lee archivos.
-if [ "$cmd" = status ]; then
-    status
-    exit 0
-fi
+case "$cmd" in
+    watch)
+        set +e # los loops no deben morir por un error puntual
+        case "${1:-main}" in
+            out | mic) watch_dev "$1" ;;
+            *) watch_main ;;
+        esac
+        exit 0
+        ;;
+    sel)
+        sel "$@"
+        exit 0
+        ;;
+esac
 
 # Evita carreras por doble clic: una sola accion a la vez.
 exec 9>"$STATE/lock"
 flock -n 9 || exit 0
 
 case "$cmd" in
-    start | stop | toggle | menu) "$cmd" "$@" ;;
+    toggle | menu | start | stop) "$cmd" "$@" ;;
+    select) select_start ;;
+    cancel) select_cancel ;;
     *)
-        echo "uso: $0 {toggle|start [ambos|sistema|elegir]|stop|menu|status}" >&2
+        echo "uso: $0 {toggle|menu|start [ambos|sistema]|select|cancel|sel out|mic +1|-1|stop|watch main|out|mic}" >&2
         exit 2
         ;;
 esac

@@ -68,6 +68,8 @@ button:hover {
 #mode,
 #custom-hdmi,
 #custom-rec,
+#custom-rec-out,
+#custom-rec-mic,
 #scratchpad {
   margin-top: 2px;
   margin-bottom: 2px;
@@ -141,6 +143,17 @@ button:hover {
     color: @red;
     border-bottom: 2px solid @red;
     animation: rec-blink 1s ease-in-out infinite alternate;
+}
+
+#custom-rec.select {
+    color: @red;
+    border-bottom: 2px solid @red;
+}
+
+#custom-rec-out,
+#custom-rec-mic {
+    color: @peach;
+    border-bottom: 2px solid @peach;
 }
 
 @keyframes rec-blink {

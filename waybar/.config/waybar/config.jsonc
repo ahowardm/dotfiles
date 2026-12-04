@@ -2,7 +2,7 @@
   "position": "top",
   "modules-left": ["ext/workspaces"],
   "modules-center": ["clock"],
-  "modules-right": ["custom/rec", "custom/hdmi", "network", "pulseaudio", "battery"],
+  "modules-right": ["custom/rec-out", "custom/rec-mic", "custom/rec", "custom/hdmi", "network", "pulseaudio", "battery"],
   // hyprland/workspaces manda "dispatch workspace N" (sintaxis vieja) por IPC, que
   // Hyprland rechaza con config Lua: la evalua como "return hl.dispatch(workspace N)".
   // ext/workspaces usa el protocolo ext_workspace_manager_v1 y no pasa por hyprctl.
@@ -17,15 +17,34 @@
     "sort-by-name": true,
     "on-click": "activate"
   },
-  // Grabadora de reuniones: clic graba/detiene, clic derecho abre el menu.
-  // interval 1 para el cronometro; signal 9 lo refresca al iniciar/detener.
+  // Grabadora de reuniones (scripts/rec.sh). Los tres modulos son continuos
+  // (sin interval): rec.sh watch imprime una linea JSON cada vez que cambia.
+  //   custom/rec:     clic elige -> graba -> detiene; clic derecho menu/cancelar
+  //   custom/rec-out: solo al elegir; barra en vivo por parlante, scroll cambia
+  //   custom/rec-mic: idem para microfonos
   "custom/rec": {
-    "exec": "~/.config/waybar/scripts/rec.sh status",
+    "exec": "~/.config/waybar/scripts/rec.sh watch main",
     "return-type": "json",
-    "interval": 1,
-    "signal": 9,
     "on-click": "~/.config/waybar/scripts/rec.sh toggle",
     "on-click-right": "~/.config/waybar/scripts/rec.sh menu",
+    "tooltip": true
+  },
+  "custom/rec-out": {
+    "exec": "~/.config/waybar/scripts/rec.sh watch out",
+    "return-type": "json",
+    "on-click": "~/.config/waybar/scripts/rec.sh sel out +1",
+    "on-click-right": "~/.config/waybar/scripts/rec.sh sel out -1",
+    "on-scroll-up": "~/.config/waybar/scripts/rec.sh sel out -1",
+    "on-scroll-down": "~/.config/waybar/scripts/rec.sh sel out +1",
+    "tooltip": true
+  },
+  "custom/rec-mic": {
+    "exec": "~/.config/waybar/scripts/rec.sh watch mic",
+    "return-type": "json",
+    "on-click": "~/.config/waybar/scripts/rec.sh sel mic +1",
+    "on-click-right": "~/.config/waybar/scripts/rec.sh sel mic -1",
+    "on-scroll-up": "~/.config/waybar/scripts/rec.sh sel mic -1",
+    "on-scroll-down": "~/.config/waybar/scripts/rec.sh sel mic +1",
     "tooltip": true
   },
   "custom/hdmi": {
