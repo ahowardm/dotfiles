@@ -13,3 +13,4 @@ walker
 elephant
 elephant-desktopapplications
 elephant-calc
+brlaser

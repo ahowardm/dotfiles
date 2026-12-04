@@ -55,6 +55,11 @@ sudo systemctl enable --now bluetooth.service
 sudo systemctl enable --now tlp.service
 sudo systemctl enable --now docker.socket
 sudo systemctl enable --now cups.socket
+sudo systemctl enable --now avahi-daemon.service
+# Resolver nombres .local (impresoras por mDNS)
+if ! grep -q mdns_minimal /etc/nsswitch.conf; then
+  sudo sed -i 's/^hosts: mymachines /hosts: mymachines mdns_minimal [NOTFOUND=return] /' /etc/nsswitch.conf
+fi
 sudo usermod -aG docker "$USER"
 sudo systemctl mask systemd-rfkill.service
 sudo systemctl mask systemd-rfkill.socket
