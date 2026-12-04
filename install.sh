@@ -55,6 +55,8 @@ sudo systemctl enable --now bluetooth.service
 sudo systemctl enable --now tlp.service
 sudo systemctl enable --now docker.socket
 sudo systemctl enable --now cups.socket
+# Backend de CUPS que localiza impresoras por MAC (macsocket://aa-bb-cc-dd-ee-ff)
+sudo install -m 755 cups/macsocket /usr/lib/cups/backend/macsocket
 sudo systemctl enable --now avahi-daemon.service
 # Resolver nombres .local (impresoras por mDNS)
 if ! grep -q mdns_minimal /etc/nsswitch.conf; then

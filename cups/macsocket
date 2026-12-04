@@ -1,0 +1,60 @@
+#!/bin/bash
+# Backend de CUPS: localiza una impresora por su MAC en la red local y le
+# envía el trabajo por socket (puerto 9100), aunque haya cambiado de IP.
+#
+# URI: macsocket://0c-96-e6-51-8c-2f            (puerto 9100)
+#      macsocket://0c-96-e6-51-8c-2f:9100
+#
+# Prueba manual (sin imprimir): macsocket --find 0c-96-e6-51-8c-2f
+
+# Sin argumentos: CUPS está listando backends; no anunciamos dispositivos.
+[ $# -eq 0 ] && { echo 'network macsocket "Unknown" "Impresora por MAC (socket)"'; exit 0; }
+
+IP_BIN=/usr/bin/ip
+
+find_ip() { # $1 = mac (con :), $2 = puerto
+  local mac=$1 port=$2 ip net i
+
+  check() { timeout 1 bash -c "echo -n > /dev/tcp/$1/$port" 2>/dev/null; }
+  lookup() { $IP_BIN -4 neigh show | awk -v m="$mac" 'tolower($5)==m && $NF!="FAILED" {print $1; exit}'; }
+
+  # 1. Ya está en la tabla ARP y responde
+  ip=$(lookup)
+  [ -n "$ip" ] && check "$ip" && { echo "$ip"; return 0; }
+
+  # 2. Barrido de las redes /24 locales para poblar la tabla ARP
+  for net in $($IP_BIN -4 -o addr show scope global | awk '{split($4,a,"."); print a[1]"."a[2]"."a[3]}' | sort -u); do
+    for i in $(seq 1 254); do check "$net.$i" & done
+  done
+  wait
+
+  ip=$(lookup)
+  [ -n "$ip" ] && check "$ip" && { echo "$ip"; return 0; }
+  return 1
+}
+
+parse() { # $1 = uri o mac -> define MAC y PORT
+  local rest=${1#macsocket://}
+  rest=${rest%%/*}
+  MAC=${rest%%:*}
+  PORT=9100
+  [[ $rest == *:* ]] && PORT=${rest##*:}
+  MAC=$(echo "$MAC" | tr 'A-F-' 'a-f:')
+}
+
+if [ "$1" = "--find" ]; then
+  parse "$2"
+  find_ip "$MAC" "$PORT" || { echo "No encontrada: $MAC" >&2; exit 1; }
+  exit 0
+fi
+
+parse "$DEVICE_URI"
+echo "INFO: Buscando impresora $MAC en la red..." >&2
+if ! IP=$(find_ip "$MAC" "$PORT"); then
+  echo "ERROR: No se encontró la impresora $MAC en la red" >&2
+  exit 6 # CUPS_BACKEND_RETRY: reintentar el trabajo más tarde
+fi
+echo "INFO: Impresora encontrada en $IP" >&2
+
+export DEVICE_URI="socket://$IP:$PORT"
+exec /usr/lib/cups/backend/socket "$@"
