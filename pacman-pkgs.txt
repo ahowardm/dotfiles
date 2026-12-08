@@ -64,3 +64,4 @@ cups
 ghostscript
 nss-mdns
 wine
+wine-mono
