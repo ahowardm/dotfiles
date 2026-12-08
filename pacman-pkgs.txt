@@ -63,3 +63,4 @@ docker-buildx
 cups
 ghostscript
 nss-mdns
+wine
