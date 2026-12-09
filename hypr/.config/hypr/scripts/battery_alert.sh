@@ -1,40 +1,22 @@
 #!/bin/bash
 
-# Battery paths
-BAT0="/sys/class/power_supply/BAT0"
-BAT1="/sys/class/power_supply/BAT1"
+# Suma todas las baterias presentes (BAT0, BAT1...), como hace TLP. Antes
+# leia BAT0 y BAT1 fijos y fallaba en equipos con una sola bateria.
+POWER_SUPPLY="${POWER_SUPPLY:-/sys/class/power_supply}"
+TOTAL_NOW=0
+TOTAL_FULL=0
+STATE="Charging"
+for bat in "$POWER_SUPPLY"/BAT*; do
+  [[ -r "$bat/energy_now" ]] || continue
+  TOTAL_NOW=$((TOTAL_NOW + $(<"$bat/energy_now")))
+  TOTAL_FULL=$((TOTAL_FULL + $(<"$bat/energy_full")))
+  # Descargando si cualquiera de ellas se esta descargando
+  [[ "$(<"$bat/status")" == "Discharging" ]] && STATE="Discharging"
+done
 
-# Function to compute total percentage like TLP does
-calc_total_percentage() {
-  EN0=$(cat "$BAT0/energy_now")
-  EN1=$(cat "$BAT1/energy_now")
-  FULL0=$(cat "$BAT0/energy_full")
-  FULL1=$(cat "$BAT1/energy_full")
-
-  TOTAL_NOW=$((EN0 + EN1))
-  TOTAL_FULL=$((FULL0 + FULL1))
-
-  # Avoid division by zero
-  if [[ $TOTAL_FULL -eq 0 ]]; then
-    echo 0
-  else
-    echo $((100 * TOTAL_NOW / TOTAL_FULL))
-  fi
-}
-
-# Calculate combined percentage
-LEVEL=$(calc_total_percentage)
-
-# Check if either battery is discharging
-STATE0=$(cat "$BAT0/status")
-STATE1=$(cat "$BAT1/status")
-
-# Combined state = "Discharging" only if any is discharging
-if [[ "$STATE0" == "Discharging" || "$STATE1" == "Discharging" ]]; then
-  STATE="Discharging"
-else
-  STATE="Charging"
-fi
+# Sin baterias (o sin datos): nada que vigilar
+((TOTAL_FULL > 0)) || exit 0
+LEVEL=$((100 * TOTAL_NOW / TOTAL_FULL))
 
 # Thresholds
 LOW=20
