@@ -10,5 +10,9 @@ fi
 # Resolver nombres .local (impresoras por mDNS)
 if ! grep -q mdns_minimal /etc/nsswitch.conf; then
     sudo sed -i 's/^hosts: mymachines /hosts: mymachines mdns_minimal [NOTFOUND=return] /' /etc/nsswitch.conf
+    if ! grep -q mdns_minimal /etc/nsswitch.conf; then
+        echo "  no se pudo agregar mdns_minimal: la linea hosts: no tiene la forma esperada" >&2
+        exit 1
+    fi
     changed "mdns_minimal en /etc/nsswitch.conf"
 fi

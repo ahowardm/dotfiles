@@ -8,10 +8,10 @@ if [ -L "$HOME/user" ] && [[ "$(readlink "$HOME/user")" == *dotfiles/systemd/use
 fi
 
 for pkg in hypr mise waybar starship nvim yazi applications; do
-    stow "$pkg"
+    stow_pkg "$pkg"
 done
 
 # --no-folding: ~/.config/systemd/user queda como carpeta real y solo los
 # archivos son enlaces. Si no, systemctl --user enable escribiria sus enlaces
 # (default.target.wants) dentro del repo.
-stow --no-folding systemd
+stow_pkg --no-folding systemd

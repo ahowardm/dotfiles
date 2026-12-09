@@ -41,16 +41,26 @@ mask_system() {
 
 # Escribe un archivo de sistema con el contenido de stdin, solo si cambia.
 # Devuelve 0 si lo escribio (para encadenar un reload) y 1 si ya estaba igual:
-# usar siempre dentro de un if.
+# usar siempre dentro de un if. Como ahi bash ignora set -e, los errores se
+# manejan a mano: exit termina el script y apply.sh lo cuenta como fallido.
 write_root_file() { # $1: destino, $2: permisos (default 644)
     local dest="$1" tmp
-    tmp=$(mktemp)
-    cat >"$tmp"
+    tmp=$(mktemp) || exit 1
+    cat >"$tmp" || { rm -f "$tmp"; exit 1; }
     if cmp -s "$tmp" "$dest"; then
         rm -f "$tmp"
         return 1
     fi
-    sudo install -D -m "${2:-644}" "$tmp" "$dest"
+    sudo install -D -m "${2:-644}" "$tmp" "$dest" || { rm -f "$tmp"; exit 1; }
     rm -f "$tmp"
     changed "escrito $dest"
+}
+
+# Ejecuta stow y registra un cambio si creo o quito enlaces.
+stow_pkg() { # argumentos: los de stow (opciones y paquete)
+    local out
+    out=$(stow -v "$@" 2>&1) || { echo "$out" >&2; return 1; }
+    if grep -qE '^(UN)?LINK:' <<<"$out"; then
+        changed "stow $*"
+    fi
 }
