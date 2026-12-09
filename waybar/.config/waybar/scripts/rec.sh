@@ -155,7 +155,9 @@ toggle() {
     if [ -n "$(rec_pid)" ]; then stop; else start; fi
 }
 
-open_dir() { setsid xdg-open "$REC_DIR" </dev/null >/dev/null 2>&1 9>&- & }
+# yazi es una app de terminal: xdg-open lo lanza sin terminal y falla. Se abre
+# igual que el atajo SUPER+E de hyprland.lua.
+open_dir() { setsid ghostty -e yazi "$REC_DIR" </dev/null >/dev/null 2>&1 9>&- & }
 
 status() {
     local pid

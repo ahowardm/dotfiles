@@ -29,7 +29,8 @@ upload_manual() {
 
     case "$action" in
         plaud) xdg-open "https://web.plaud.ai" >/dev/null 2>&1 ;;
-        folder) xdg-open "$(dirname "$file")" >/dev/null 2>&1 ;;
+        # yazi necesita terminal (xdg-open no se la da): igual que SUPER+E.
+        folder) ghostty -e yazi "$(dirname "$file")" >/dev/null 2>&1 ;;
     esac
 }
 
