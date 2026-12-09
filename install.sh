@@ -33,6 +33,7 @@ sudo systemctl start reflector.service
 sudo pacman -Syyu --noconfirm
 
 echo "Instalando paquetes pacman"
+# shellcheck disable=SC2024 # la lista es del usuario, no necesita sudo
 sudo pacman -S --needed --noconfirm - <pacman-pkgs.txt
 yay -S --needed --noconfirm - <aur-pkgs.txt
 

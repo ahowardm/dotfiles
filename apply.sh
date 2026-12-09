@@ -23,19 +23,28 @@ APPLY_CHANGES=$(mktemp)
 trap 'rm -f "$APPLY_CHANGES"' EXIT
 
 failed=()
+ran=0
 for script in apply.d/*.sh; do
     name=$(basename "$script" .sh)
     [[ -z "$filter" || "$name" == *"$filter"* ]] || continue
+    ran=$((ran + 1))
     echo "== ${name#*-}"
     # Subshell: cada script corre aislado con set -e; si uno falla, se avisa
     # y se sigue con el resto. Va fuera de un if a proposito: bash ignora set -e
     # dentro de una subshell que esta en la condicion de un if.
+    # shellcheck source=/dev/null
     (set -euo pipefail; source lib/apply-helpers.sh; source "$script")
+    # shellcheck disable=SC2181 # ver el comentario de arriba
     if [ $? -ne 0 ]; then
         echo "  !! fallo $name"
         failed+=("$name")
     fi
 done
+
+if [ "$ran" -eq 0 ]; then
+    echo "Ningun script de apply.d/ coincide con \"$filter\"." >&2
+    exit 1
+fi
 
 echo
 changes=$(wc -l <"$APPLY_CHANGES")

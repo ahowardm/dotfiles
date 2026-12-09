@@ -7,7 +7,7 @@ if [ -L "$HOME/user" ] && [[ "$(readlink "$HOME/user")" == *dotfiles/systemd/use
     changed "quitado enlace viejo ~/user"
 fi
 
-for pkg in hypr mise waybar starship nvim yazi applications; do
+for pkg in hypr backgrounds mise waybar starship nvim yazi applications; do
     stow_pkg "$pkg"
 done
 
