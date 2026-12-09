@@ -67,6 +67,7 @@ button:hover {
 #network,
 #mode,
 #custom-hdmi,
+#custom-rec,
 #scratchpad {
   margin-top: 2px;
   margin-bottom: 2px;
@@ -130,4 +131,20 @@ button:hover {
 #custom-hdmi {
     color: @sky;
     border-bottom: 2px solid @sky;
+}
+
+#custom-rec.idle {
+    color: @overlay0;
+}
+
+#custom-rec.recording {
+    color: @red;
+    border-bottom: 2px solid @red;
+    animation: rec-blink 1s ease-in-out infinite alternate;
+}
+
+@keyframes rec-blink {
+    to {
+        color: @maroon;
+    }
 }
