@@ -48,6 +48,9 @@ stow waybar
 stow systemd
 stow starship
 stow nvim
+stow applications
+# Enlaces whatsapp:// (wa.me, api.whatsapp.com) -> WhatsApp Web como app de Brave
+xdg-mime default whatsapp-link.desktop x-scheme-handler/whatsapp
 
 systemctl --user enable --now battery-alert.timer
 sudo systemctl enable --now bluetooth.service
