@@ -242,6 +242,7 @@ hl.bind(mainMod .. " + A", hl.dsp.exec_cmd(browser .. " --app=https://chatgpt.co
 hl.bind(modShift .. " + A", hl.dsp.exec_cmd(browser .. " --app=https://claude.ai"))
 hl.bind(modAlt .. " + A", hl.dsp.exec_cmd(browser .. " --app=https://gemini.google.com/app"))
 hl.bind(mainMod .. " + G", hl.dsp.exec_cmd(browser .. " --app=https://web.whatsapp.com"))
+hl.bind(mainMod .. " + T", hl.dsp.exec_cmd(browser .. " --app=https://web.telegram.org/a/"))
 hl.bind(modShift .. " + J",
   hl.dsp.exec_cmd(browser .. " --app=https://buk.atlassian.net/jira/software/c/projects/SST/boards/741"))
 hl.bind(mainMod .. " + Z", hl.dsp.exec_cmd(browser .. " --app=https://buk.zendesk.com/agent/filters/34592157871131"))
