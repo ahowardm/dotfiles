@@ -44,10 +44,13 @@ mask_system() {
 # usar siempre dentro de un if. Como ahi bash ignora set -e, los errores se
 # manejan a mano: exit termina el script y apply.sh lo cuenta como fallido.
 write_root_file() { # $1: destino, $2: permisos (default 644)
-    local dest="$1" tmp
+    local dest="$1" tmp cmp=(cmp -s)
+    # Si el destino no se puede leer (p. ej. en /etc/wireguard, solo root),
+    # comparar con sudo; si no, se reescribiria en cada ejecucion.
+    [ -r "$dest" ] || { [ -x "$(dirname "$dest")" ] && [ ! -e "$dest" ]; } || cmp=(sudo cmp -s)
     tmp=$(mktemp) || exit 1
     cat >"$tmp" || { rm -f "$tmp"; exit 1; }
-    if cmp -s "$tmp" "$dest"; then
+    if "${cmp[@]}" "$tmp" "$dest"; then
         rm -f "$tmp"
         return 1
     fi

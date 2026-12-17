@@ -65,3 +65,4 @@ ghostscript
 nss-mdns
 wine
 wine-mono
+wireguard-tools
