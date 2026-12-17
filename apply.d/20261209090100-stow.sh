@@ -15,3 +15,8 @@ done
 # archivos son enlaces. Si no, systemctl --user enable escribiria sus enlaces
 # (default.target.wants) dentro del repo.
 stow_pkg --no-folding systemd
+
+# Comandos propios en ~/.local/bin. --no-folding por lo mismo: si no,
+# ~/.local/bin podria quedar como enlace al repo y otras herramientas
+# instalarian ahi sus binarios.
+stow_pkg --no-folding vpn

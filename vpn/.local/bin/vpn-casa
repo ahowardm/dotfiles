@@ -1,0 +1,49 @@
+#!/bin/bash
+# Sube o baja el tunel WireGuard casa-admin (ver wireguard/casa-admin.conf).
+#
+# Uso:
+#   vpn-casa          -> lo sube si esta abajo, lo baja si esta arriba
+#   vpn-casa up|down  -> forzar un estado
+#   vpn-casa status   -> estado y ultimo handshake
+set -euo pipefail
+
+iface=casa-admin
+
+is_up() { ip link show "$iface" >/dev/null 2>&1; }
+
+up() {
+    if is_up; then
+        echo "$iface ya estaba arriba."
+    else
+        sudo wg-quick up "$iface"
+    fi
+}
+
+down() {
+    if is_up; then
+        sudo wg-quick down "$iface"
+    else
+        echo "$iface ya estaba abajo."
+    fi
+}
+
+status() {
+    if ! is_up; then
+        echo "$iface: abajo"
+        return
+    fi
+    echo "$iface: arriba"
+    # wg show necesita root; oculta la llave privada por si solo.
+    sudo wg show "$iface" | grep -E 'endpoint|latest handshake|transfer' || true
+}
+
+case "${1:-toggle}" in
+    toggle) if is_up; then down; else up; fi ;;
+    up) up ;;
+    down) down ;;
+    status) status ;;
+    *)
+        echo "Uso: vpn-casa [up|down|status]" >&2
+        exit 2
+        ;;
+esac
