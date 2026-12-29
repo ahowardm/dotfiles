@@ -2,7 +2,7 @@
   "position": "top",
   "modules-left": ["ext/workspaces"],
   "modules-center": ["clock"],
-  "modules-right": ["custom/rec", "custom/hdmi", "network", "pulseaudio", "battery"],
+  "modules-right": ["custom/rec", "custom/hdmi", "network", "pulseaudio", "temperature", "battery"],
   // hyprland/workspaces manda "dispatch workspace N" (sintaxis vieja) por IPC, que
   // Hyprland rechaza con config Lua: la evalua como "return hl.dispatch(workspace N)".
   // ext/workspaces usa el protocolo ext_workspace_manager_v1 y no pasa por hyprctl.
@@ -59,6 +59,16 @@
     "format-full": "<span size='13000' foreground='#B1E3AD'> </span>{capacity}%",
     "format-icons": ["", "", "", "", ""],
     "tooltip-format": "{time}"
+  },
+  // Temperatura de la CPU (Tctl de k10temp). Se usa la ruta del dispositivo PCI
+  // porque el numero de /sys/class/hwmon/hwmonN puede cambiar entre arranques.
+  "temperature": {
+    "hwmon-path-abs": "/sys/devices/pci0000:00/0000:00:18.3/hwmon",
+    "input-filename": "temp1_input",
+    "interval": 5,
+    "critical-threshold": 90,
+    "format": "<span size='13000'>\uf2c9 </span> {temperatureC}°C",
+    "tooltip-format": "CPU: {temperatureC}°C"
   },
   "network": {
     "format-wifi": "<span size='13000' foreground='#f5e0dc'>  </span>{essid}",

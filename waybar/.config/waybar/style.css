@@ -106,6 +106,16 @@ button:hover {
     color: @red;
 }
 
+#temperature {
+    color: @peach;
+    border-bottom: 2px solid @peach;
+}
+
+#temperature.critical {
+    color: @red;
+    border-bottom: 2px solid @red;
+}
+
 #battery {
     color: @green;
     border-bottom: 2px solid @green;
